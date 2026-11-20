@@ -126,16 +126,18 @@ class Judge:
     repeat: 再現性を測るために同じ設定で何回目かの判定をするときの番号（0 がふつうの判定）。
             番号ごとに別のキャッシュになるので、2回目・3回目は前の答えを使い回さずに判定し直す。
     cache_only: True なら LLM を呼ばず、キャッシュにある答えだけを返す（評価のとき用）。
+    validator: 答えの形を確かめる関数（初期値はデータセットの判定用の validate。メタデータの判定では別の関数を渡す）。
     """
 
     def __init__(self, provider: LLMProvider, prompt: Prompt, cache_dir: str | Path = "data/cache/llm",
-                 max_retries: int = 2, repeat: int = 0, cache_only: bool = False):
+                 max_retries: int = 2, repeat: int = 0, cache_only: bool = False, validator=None):
         self.provider = provider
         self.prompt = prompt
         self.cache_dir = Path(cache_dir)
         self.max_retries = max_retries
         self.repeat = repeat
         self.cache_only = cache_only
+        self.validator = validator or validate
 
     def settings(self) -> dict:
         return {**self.provider.settings(), "prompt_version": self.prompt.version}
@@ -169,7 +171,7 @@ class Judge:
             result.raw = response.text
             try:
                 answer = _parse_json(response.text)
-                problems = validate(answer, item)
+                problems = self.validator(answer, item)
             except (json.JSONDecodeError, ValueError):
                 answer, problems = None, ["The answer was not valid JSON. Output only one JSON object."]
             if not problems:

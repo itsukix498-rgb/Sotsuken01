@@ -120,6 +120,28 @@ class SemanticScholarClient:
                 result[pid] = paper
         return result
 
+    def get_references(self, paper_id: str) -> list[dict]:
+        """論文の参考文献の一覧。各要素は {"contexts": [引用している文], "citedPaper": {論文情報}}。
+
+        contexts（引用している文）は、出版社によっては Semantic Scholar が持っていない（空になる）。
+        """
+        try:
+            return self._cache_get("references", paper_id)
+        except KeyError:
+            pass
+        # 参考文献の一覧では textAvailability などが使えないので、元の論文の本文を取るのに必要な項目だけを指定する
+        cited = ("paperId", "title", "year", "externalIds", "openAccessPdf")
+        fields = "contexts," + ",".join(f"citedPaper.{f}" for f in cited)
+        r = self._request("GET", f"/paper/{paper_id}/references", params={"fields": fields, "limit": 1000})
+        if r.status_code == 404:
+            refs = []
+        elif r.status_code == 200:
+            refs = [x for x in (r.json().get("data") or []) if x.get("citedPaper")]
+        else:
+            raise SemanticScholarError(f"参考文献の取得に失敗しました（HTTP {r.status_code}: {r.text[:200]}）")
+        self._cache_put("references", paper_id, refs)
+        return refs
+
     def match_title(self, title: str) -> dict | None:
         """タイトルに一番近い論文を1件返す（matchScore 付き）。見つからなければ None。"""
         key = " ".join(title.split()).lower()
