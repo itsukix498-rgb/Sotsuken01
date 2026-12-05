@@ -13,9 +13,11 @@
     python scripts/run_metadata.py
     # 評価用は、最終評価のときだけ
     python scripts/run_metadata.py --split test --final
+    # 答えのばらつきを測る：同じ設定でもう一度判定する（1・2 回目のくり返し）。比べるのは scripts/compare_meta_repeats.py
+    python scripts/run_metadata.py --prompt meta_v3 --repeat 1
 
 出力（results/ は GitHub に上げない）
-    results/meta_eval_<プロンプトの版>_<調整用|評価用>_<日付>/
+    results/meta_eval_<プロンプトの版>_<調整用|評価用>_<日付>[_repeat<番号>]/
         summary.json   … 列ごとの一致率など
         by_field.csv   … 列ごとの結果（全体）
         by_venue.csv   … 列ごとの結果（会議ごと）
@@ -69,6 +71,12 @@ def _value(v):
     return "" if v is None else v
 
 
+def output_dir_name(prompt: str, split_label: str, when: datetime, repeat: int = 0) -> str:
+    """結果のフォルダ名。くり返し（repeat 1・2）は、1回目の結果を上書きしないように番号を付ける。"""
+    name = f"meta_eval_{prompt}_{split_label}_{when:%Y%m%d}"
+    return f"{name}_repeat{repeat}" if repeat else name
+
+
 def find_originals(s2: SemanticScholarClient, paper, ai_datasets: list[dict], ids: list[str], counts) -> list:
     """AIが挙げたデータセットごとに、元の論文を参考文献から探し、その本文から手がかりの文を選ぶ。"""
     pid = paper.get("s2_paper_id")
@@ -108,6 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--split", choices=["dev", "test"], default="dev")
     parser.add_argument("--final", action="store_true", help="評価用（最終評価）を使ってよいときだけ付ける")
     parser.add_argument("--limit", type=int, help="AIがデータセットを挙げた論文のうち、先頭の何本だけ試すか")
+    parser.add_argument("--repeat", type=int, default=0,
+                        help="ばらつきを測るための何回目の判定か（0＝ふつう、1・2＝同じ設定でもう一度判定する）。"
+                             "くり返すのはメタデータの判定だけで、データセットの名前は1回目の答えのまま")
     args = parser.parse_args(argv)
     if args.split == "test" and not args.final:
         parser.error("評価用の論文は、最終評価のときだけ使います。--final を付けてください")
@@ -116,7 +127,9 @@ def main(argv: list[str] | None = None) -> int:
     provider = get_provider(args.provider, args.model)
     dataset_judge = Judge(provider, load_prompt(args.dataset_prompt), cache_dir=DATA / "cache" / "llm", cache_only=True)
     meta_prompt = load_meta_prompt(args.prompt)
-    meta_judge = Judge(provider, meta_prompt, cache_dir=DATA / "cache" / "llm", validator=validate_meta)
+    # データセットの名前（dataset_judge）はくり返さず、同じデータセットについてメタデータの答えだけを比べる
+    meta_judge = Judge(provider, meta_prompt, cache_dir=DATA / "cache" / "llm", validator=validate_meta,
+                       repeat=args.repeat)
     # プロンプトにデータセットのページを差し込む場所があれば（meta_v2 から）、ページを取得する
     fetcher = PageFetcher(DATA / "cache" / "pages") if "{{pages}}" in meta_prompt.user_template else None
     # 元の論文を差し込む場所があれば（meta_v3 から）、Semantic Scholar で参考文献を調べる
@@ -197,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
                                 "status": results[f].status or "正解が不明"})
 
     split_label = DEV if args.split == "dev" else TEST
-    out = ROOT / "results" / f"meta_eval_{args.prompt}_{split_label}_{datetime.now():%Y%m%d}"
+    out = ROOT / "results" / output_dir_name(args.prompt, split_label, datetime.now(), args.repeat)
     out.mkdir(parents=True, exist_ok=True)
     rows = [{"列": LABELS[f], **overall[f].as_row()} for f in REPORT_FIELDS]
     pd.DataFrame(rows).to_csv(out / "by_field.csv", index=False, encoding="utf-8-sig")
@@ -206,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     pd.DataFrame(details).to_csv(out / "details.csv", index=False, encoding="utf-8-sig")
     summary = {"作成日時": datetime.now().isoformat(timespec="seconds"), "分け方": split_label,
                "データセットの判定": args.dataset_prompt, "メタデータの判定": args.prompt, "model": args.model,
+               "くり返しの番号": args.repeat,
                "AIがデータセットを挙げた論文": counts["papers"], "AIが挙げたデータセット": counts["ai_datasets"],
                "正解のデータセット（対象の論文すべて）": counts["truth_datasets"],
                "正解と結び付いて比べたデータセット": counts["compared"], "判定不能": invalid,
